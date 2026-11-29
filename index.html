@@ -442,11 +442,11 @@ const gere=()=>SA||prof?.role==="admin"||(REAL&&MODE==="admin");
 async function admin(){
  const r=await sb.from("faseca_inscriptions").select("*").order("created_at",{ascending:false});
  if(r.error)return v(`<div class="card err">Erreur : ${esc(r.error.message)}<br>Avez-vous exécuté le script SQL ?</div>`);ROWS=r.data;
- const T=[["exp","Tableau de bord"],...(SA?[["jr","Journal d'activité"],["sp","Assistance"],["usr","Utilisateurs"],["cfg","Paramétrage"]]:[])];
+ const T=[["exp","Tableau de bord"],...((SA||prof?.role==="admin"||(REAL&&MODE==="admin"))?[["pros","Clients & prospects"]]:[]),...(SA?[["jr","Journal d'activité"],["sp","Assistance"],["usr","Utilisateurs"],["cfg","Paramétrage"]]:[])];
  v(`<p class="mu" style="margin:10px 0 0">Connecté en tant que <b>${esc({super_admin:"super administrateur",admin:"administrateur (gestion des dossiers)",lecteur:"lecteur (lecture seule)"}[REAL&&MODE==="admin"?"admin":prof.role])}</b></p><div class="adm"><nav class="side">${T.map(t=>`<button class="btn s ${t[0]===TAB?"on":""}" data-t="${t[0]}">${t[1]}</button>`).join("")}</nav><div id="tb" style="min-width:0"></div></div>`);
  sw();
  document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{TAB=b.dataset.t;admin()});
- ({exp:tExp,jr:tJr,sp:tSp,usr:tUsr,cfg:tCfg}[SA?TAB:"exp"])()}
+ ({exp:tExp,pros:tPros,jr:tJr,sp:tSp,usr:tUsr,cfg:tCfg}[TAB]||tExp)()}
 const cnt=(a,fn)=>a.reduce((m,x)=>{[].concat(fn(x)).forEach(k=>m[k]=(m[k]||0)+1);return m},{});
 const bars=m=>{const mx=Math.max(1,...Object.values(m));return `<div class="bars">${Object.entries(m).map(([k,n])=>`<div><span>${esc(k)}</span><i style="width:${n/mx*100}%;min-width:4px"></i><b>${n}</b></div>`).join("")||'<p class="mu">—</p>'}</div>`};
 function tExp(){
@@ -529,6 +529,42 @@ async function tJr(){
  $("jt").onclick=async e=>{const b=e.target.closest("[data-r]");if(!b||!confirm("Restaurer la version précédant cette opération ?"))return;const x=await sb.rpc("faseca_restaurer",{p:b.dataset.r});toast(x.error?"Erreur : "+x.error.message:"Version restaurée.");if(!x.error)tJr()}}
 async function tSp(){const r=await sb.from("faseca_support").select("*").order("created_at",{ascending:false}).limit(100);
  $("tb").innerHTML=`<div class="card"><h3>Demandes d'assistance</h3>${(r.data||[]).map(s=>`<p style="border-bottom:1px solid var(--bd);padding:8px 0;margin:0"><b>${esc(s.numero||"")}</b> · ${fmt(s.created_at)}<br>${esc(s.message)}</p>`).join("")||'<p class="mu">Aucune demande.</p>'}</div>`}
+// ---- Clients & prospects : base commerciale des personnes intéressées par la foire ----
+async function tPros(){
+ const tb=$("tb");
+ tb.innerHTML=`<div class="card"><h3>Clients & prospects</h3><p class="mu">Toutes les personnes ayant créé un compte porteur sur FOIRE. Les coordonnées servent à les contacter au sujet des foires et événements, dans le respect de leurs choix de communication.</p><div class="kp" id="pk"><div><small>Chargement des prospects</small><b>…</b></div></div><div class="f2"><input id="pq" placeholder="Rechercher nom, téléphone, e-mail, organisation…"><select id="pc"><option value="">Toutes les communes</option></select><select id="ps"><option value="">Tous les secteurs</option></select><select id="pi"><option value="">Tous les profils</option><option value="avec">Avec inscription à la foire</option><option value="sans">Sans inscription à la foire</option></select></div><p class="mu" id="pn" aria-live="polite"></p><div style="overflow-x:auto"><table id="pt"><tr><td>Chargement des clients…</td></tr></table></div><p class="mu" style="font-size:12px;margin-top:12px">WhatsApp ouvre une conversation avec le numéro du client : aucun message n'est envoyé automatiquement. L'e-mail est affiché pour un envoi manuel.</p></div>`;
+ const [pr,ins]=await Promise.all([
+  sb.from("profiles").select("id,email,nom,prenom,telephone,role,actif,created_at").eq("role","porteur").order("created_at",{ascending:false}).limit(1000),
+  sb.from("faseca_inscriptions").select("user_id,numero,organisation,responsable,commune,secteurs,formule,statut,created_at").order("created_at",{ascending:false}).limit(2000)
+ ]);
+ if(pr.error){$("pt").innerHTML=`<tr><td class="err">Impossible de charger les clients : ${esc(pr.error.message)}</td></tr>`;return}
+ if(ins.error){$("pt").innerHTML=`<tr><td class="err">Impossible de charger les inscriptions associées : ${esc(ins.error.message)}</td></tr>`;return}
+ const byUser=new Map();(ins.data||[]).forEach(x=>{if(x.user_id&&!byUser.has(x.user_id))byUser.set(x.user_id,x)});
+ const clients=(pr.data||[]).map(p=>({...p,inscription:byUser.get(p.id)||null}));
+ const communes=[...new Set(clients.map(x=>x.inscription?.commune).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
+ const secteurs=[...new Set(clients.flatMap(x=>x.inscription?.secteurs||[]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
+ $("pc").innerHTML='<option value="">Toutes les communes</option>'+communes.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join("");
+ $("ps").innerHTML='<option value="">Tous les secteurs</option>'+secteurs.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join("");
+ const waNumber=value=>{let n=String(value||"").replace(/\D/g,"");if(n.startsWith("00"))n=n.slice(2);if(n.length===9)n="221"+n;return n.length>=11&&n.length<=15?n:""};
+ const render=()=>{
+  const q=$("pq").value.trim().toLocaleLowerCase("fr"),c=$("pc").value,s=$("ps").value,i=$("pi").value;
+  const rows=clients.filter(x=>{
+   const d=x.inscription,hay=[x.nom,x.prenom,x.email,x.telephone,d?.organisation,d?.responsable,d?.numero,d?.commune,(d?.secteurs||[]).join(" ")].join(" ").toLocaleLowerCase("fr");
+   return (!q||hay.includes(q))&&(!c||d?.commune===c)&&(!s||(d?.secteurs||[]).includes(s))&&(!i||(i==="avec"?!!d:!d));
+  });
+  $("pk").innerHTML=`<div><small>Total prospects</small><b>${clients.length}</b></div><div><small>Avec dossier foire</small><b>${clients.filter(x=>x.inscription).length}</b></div><div><small>Sans dossier foire</small><b>${clients.filter(x=>!x.inscription).length}</b></div><div><small>Comptes actifs</small><b>${clients.filter(x=>x.actif!==false).length}</b></div>`;
+  $("pn").textContent=`${rows.length} client(s) affiché(s) sur ${clients.length}.`;
+  $("pt").innerHTML=`<tr><th>Client / organisation</th><th>Coordonnées</th><th>Commune / secteur</th><th>Situation</th><th>Inscription du compte</th><th>Contact</th></tr>`+(rows.length?rows.map(x=>{
+   const d=x.inscription,n=waNumber(x.telephone),nom=[x.prenom,x.nom].filter(Boolean).join(" ")||"Nom non renseigné",mail=x.email||"E-mail non renseigné";
+   const wa=n?`<a class="btn s" href="https://wa.me/${n}" target="_blank" rel="noopener noreferrer" aria-label="Contacter ${esc(nom)} sur WhatsApp">WhatsApp</a>`:`<span class="mu">Téléphone absent ou invalide</span>`;
+   return `<tr><td><b>${esc(nom)}</b>${d?.organisation?`<br><small>${esc(d.organisation)}</small>`:""}<br><small class="mu">${x.actif===false?'<span class="chip c6">Compte inactif</span>':'<span class="chip c2">Compte actif</span>'}</small></td><td>${esc(x.telephone||"Téléphone non renseigné")}<br><small>${esc(mail)}</small>${x.email?`<br><button type="button" class="btn s o" data-copy-email="${esc(x.email)}">Copier l'e-mail</button>`:""}</td><td>${esc(d?.commune||"—")}<br><small>${esc((d?.secteurs||[]).join(", ")||"Secteur non renseigné")}</small></td><td>${d?`<span class="chip c2">Dossier créé</span><br><small>${esc(d.numero||"")} · ${esc(d.statut||"Statut non renseigné")}</small>`:'<span class="chip c1">Prospect sans dossier</span>'}</td><td>${fmt(x.created_at)}</td><td>${wa}</td></tr>`;
+  }).join(""):'<tr><td colspan="6" class="mu">Aucun client ne correspond à ces critères.</td></tr>');
+ };
+ ["pq","pc","ps","pi"].forEach(id=>$(id).addEventListener(id==="pq"?"input":"change",render));
+ $("pt").onclick=async e=>{const b=e.target.closest("[data-copy-email]");if(!b)return;const value=b.dataset.copyEmail;try{await navigator.clipboard.writeText(value);toast("Adresse e-mail copiée. Vous pouvez envoyer votre message manuellement.")}catch{toast("Copie indisponible : sélectionnez l'adresse e-mail affichée.")}};
+ render();
+}
+
 async function tUsr(){
  $("tb").innerHTML=`<div class="card"><h3>Utilisateurs, rôles et comptes</h3><p class="mu">porteur = exposant · admin = gestion des dossiers (statut, paiement, stand) + Excel · super_admin = tous les accès. Les mots de passe ne sont jamais visibles : « Réinitialiser » envoie un lien par e-mail ; « Nouveau mot de passe » en définit un pour un client.</p><div style="overflow-x:auto"><table id="ut"><tr><td>Chargement…</td></tr></table></div></div>`;
  const [r,q]=await Promise.all([sb.from("profiles").select("*").limit(500),sb.from("faseca_resets").select("*").order("created_at",{ascending:false})]);
